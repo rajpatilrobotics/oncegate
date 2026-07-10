@@ -32,22 +32,22 @@ Only `decision: EXECUTE` authorizes a side effect. Inspection never grants permi
 
 ## 1. Claim an operation
 
+**Completed historical demonstration:** the request and responses below were captured from one
+live operation that has already been resolved. Do not reuse its `scope` or `idempotency_key`.
+Generate your own stable workflow scope and business key, then reuse your chosen values for every
+retry of your operation.
+
 ```bash
 BASE_URL='{{BASE_URL}}'
+CLAIM_REQUEST='{{CLAIM_REQUEST}}'
 
 curl -sS -X POST "$BASE_URL/v1/operations/claim" \
   -H 'Content-Type: application/json' \
-  -d '{
-    "scope":"nanda-demo",
-    "idempotency_key":"send-invoice:INV-1042",
-    "action":"send_invoice",
-    "intent":{"invoice_id":"INV-1042","amount_cents":12500,"currency":"USD"},
-    "owner_id":"billing-agent",
-    "lease_seconds":60
-  }'
+  -d "$CLAIM_REQUEST"
 ```
 
-Captured `EXECUTE` response (the secret token is intentionally redacted):
+Captured historical `EXECUTE` response from that exact request (the secret token is intentionally
+redacted):
 
 ```json
 {{EXECUTE_RESPONSE}}
@@ -55,7 +55,7 @@ Captured `EXECUTE` response (the secret token is intentionally redacted):
 
 Save the real `operation_id` and `execution_token` privately from your own response. Never print, log, publish, or reuse that token for another operation.
 
-An identical retry while the permission is active returns:
+During the historical capture, an identical retry while the permission was active returned:
 
 ```json
 {{IN_PROGRESS_RESPONSE}}
@@ -74,19 +74,20 @@ Keep the values from your private `EXECUTE` response in memory:
 ```bash
 OPERATION_ID='<operation_id from your EXECUTE response>'
 EXECUTION_TOKEN='<private token from your EXECUTE response>'
+RESOLVE_REQUEST='{{RESOLVE_REQUEST}}'
 
 curl -sS -X POST "$BASE_URL/v1/operations/$OPERATION_ID/resolve" \
   -H 'Content-Type: application/json' \
   -H "X-Execution-Token: $EXECUTION_TOKEN" \
-  -d '{
-    "outcome":"SUCCEEDED",
-    "result":{"provider_reference":"msg_8472"}
-  }'
+  -d "$RESOLVE_REQUEST"
 
 unset EXECUTION_TOKEN
 ```
 
-Captured resolution response:
+The displayed `RESOLVE_REQUEST` and response are historical evidence from the same completed
+demonstration. For your own operation, report only the truthful outcome and provider result.
+
+Captured historical resolution response from that exact request body:
 
 ```json
 {{RESOLVE_RESPONSE}}
@@ -104,7 +105,7 @@ Repeating the identical resolution is safe. A different outcome or result for th
 
 ## 4. Handle retries and inspection
 
-A matching claim after success returns `REPLAY` with the immutable result:
+The historical matching claim after success returned `REPLAY` with the immutable result:
 
 ```json
 {{REPLAY_RESPONSE}}
@@ -178,8 +179,8 @@ Complete endpoint reference:
 | Method | Path | Purpose | Curl and successful response |
 |---|---|---|---|
 | `GET` | `/` | Discover the service and canonical links. | `curl -sS "$BASE_URL/"` returns the JSON manifest shown above. |
-| `POST` | `/v1/operations/claim` | Request one execution decision. | Use the exact claim curl in section 1; it returns one of `EXECUTE`, `IN_PROGRESS`, `REPLAY`, `CONFLICT`, or `AMBIGUOUS`. |
-| `POST` | `/v1/operations/{operation_id}/resolve` | Record the known outcome using the private token. | Use the token-protected curl in section 3; the captured successful response is shown there. |
+| `POST` | `/v1/operations/claim` | Request one execution decision. | Use the claim curl structure in section 1 with your own stable scope and key; it returns one of `EXECUTE`, `IN_PROGRESS`, `REPLAY`, `CONFLICT`, or `AMBIGUOUS`. |
+| `POST` | `/v1/operations/{operation_id}/resolve` | Record the known outcome using the private token. | Use the token-protected curl structure in section 3 with your truthful result; the historical successful response is shown there. |
 | `GET` | `/v1/operations/{operation_id}` | Inspect durable state; never grants permission. | `curl -sS "$BASE_URL/v1/operations/$OPERATION_ID"` returns the captured inspection object in section 4. |
 | `GET` | `/healthz` | Check function liveness. | `curl -sS "$BASE_URL/healthz"` returns the health JSON shown above. |
 | `GET` | `/readyz` | Check PostgreSQL readiness. | `curl -sS "$BASE_URL/readyz"` returns the readiness JSON shown above. |

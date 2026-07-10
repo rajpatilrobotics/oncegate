@@ -15,6 +15,12 @@ from urllib.parse import urlparse
 import httpx
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    # Direct script execution adds scripts/, not the repository root, to sys.path.
+    sys.path.insert(0, str(REPOSITORY_ROOT))
+
+from src.oncegate.canonical import canonical_bytes, intent_fingerprint  # noqa: E402
+
 TEMPLATE_PATH = REPOSITORY_ROOT / "SKILL.template.md"
 ROOT_OUTPUT_PATH = REPOSITORY_ROOT / "SKILL.md"
 PUBLIC_OUTPUT_PATH = REPOSITORY_ROOT / "public" / "skill.md"
@@ -96,11 +102,83 @@ def pretty_json(body: dict[str, object]) -> str:
     return json.dumps(body, ensure_ascii=False, indent=2, sort_keys=True)
 
 
+def validate_capture_consistency(
+    *,
+    claim_request: dict[str, object],
+    resolve_request: dict[str, object],
+    execute: dict[str, object],
+    in_progress: dict[str, object],
+    resolved: dict[str, object],
+    replay: dict[str, object],
+    inspection: dict[str, object],
+) -> None:
+    """Prove that every publishable request and response is one coherent transcript."""
+    action = require_string(claim_request, "action", "captured claim request")
+    scope = require_string(claim_request, "scope", "captured claim request")
+    idempotency_key = require_string(
+        claim_request,
+        "idempotency_key",
+        "captured claim request",
+    )
+    intent = claim_request.get("intent")
+    if not isinstance(intent, dict):
+        raise GenerationFailure("captured claim request is missing an object intent")
+
+    expected_fingerprint = intent_fingerprint(action, intent)
+    for label, response in (
+        ("EXECUTE", execute),
+        ("IN_PROGRESS", in_progress),
+        ("REPLAY", replay),
+        ("inspection", inspection),
+    ):
+        if response.get("fingerprint") != expected_fingerprint:
+            raise GenerationFailure(f"{label} fingerprint does not match the captured request")
+
+    operation_id = require_string(execute, "operation_id", "EXECUTE response")
+    for label, response in (
+        ("IN_PROGRESS", in_progress),
+        ("resolution", resolved),
+        ("REPLAY", replay),
+        ("inspection", inspection),
+    ):
+        if response.get("operation_id") != operation_id:
+            raise GenerationFailure(f"{label} operation ID does not match EXECUTE")
+
+    for field, expected_value in (
+        ("scope", scope),
+        ("idempotency_key", idempotency_key),
+        ("action", action),
+    ):
+        if inspection.get(field) != expected_value:
+            raise GenerationFailure(f"inspection {field} does not match the captured request")
+
+    if resolve_request.get("outcome") != "SUCCEEDED":
+        raise GenerationFailure("captured resolution request must report SUCCEEDED")
+    expected_result = resolve_request.get("result")
+    if not isinstance(expected_result, dict):
+        raise GenerationFailure("captured resolution request is missing an object result")
+    expected_result_bytes = canonical_bytes(expected_result, max_bytes=None)
+    for label, response in (
+        ("resolution", resolved),
+        ("REPLAY", replay),
+        ("inspection", inspection),
+    ):
+        response_result = response.get("result")
+        if not isinstance(response_result, dict) or (
+            canonical_bytes(response_result, max_bytes=None) != expected_result_bytes
+        ):
+            raise GenerationFailure(
+                f"{label} result does not match the captured resolution request"
+            )
+
+
 def render_template(
     template: str,
     *,
     base_url: str,
     github_raw_url: str,
+    claim_request: dict[str, object],
+    resolve_request: dict[str, object],
     health: dict[str, object],
     readiness: dict[str, object],
     execute: dict[str, object],
@@ -111,11 +189,22 @@ def render_template(
     raw_token: str,
 ) -> str:
     """Render one publishable skill and prove that the raw token is absent."""
+    validate_capture_consistency(
+        claim_request=claim_request,
+        resolve_request=resolve_request,
+        execute=execute,
+        in_progress=in_progress,
+        resolved=resolved,
+        replay=replay,
+        inspection=inspection,
+    )
     redacted_execute = dict(execute)
     redacted_execute["execution_token"] = REDACTED_TOKEN
     replacements = {
         "{{BASE_URL}}": base_url,
         "{{GITHUB_RAW_SKILL_URL}}": github_raw_url,
+        "{{CLAIM_REQUEST}}": pretty_json(claim_request),
+        "{{RESOLVE_REQUEST}}": pretty_json(resolve_request),
         "{{EXECUTE_RESPONSE}}": pretty_json(redacted_execute),
         "{{IN_PROGRESS_RESPONSE}}": pretty_json(in_progress),
         "{{RESOLVE_RESPONSE}}": pretty_json(resolved),
@@ -178,7 +267,7 @@ async def capture_and_generate(
 ) -> str:
     """Capture a harmless successful operation and render both skill copies."""
     suffix = uuid.uuid4().hex[:16]
-    payload: dict[str, object] = {
+    claim_request: dict[str, object] = {
         "scope": f"skill-generation-{suffix}",
         "idempotency_key": f"demo-message:{suffix}",
         "action": "simulate_message",
@@ -191,6 +280,10 @@ async def capture_and_generate(
         "lease_seconds": 60,
     }
     result = {"provider_reference": f"simulated-{suffix}"}
+    resolve_request: dict[str, object] = {
+        "outcome": "SUCCEEDED",
+        "result": result,
+    }
     timeout = httpx.Timeout(timeout_seconds)
 
     async with httpx.AsyncClient(
@@ -209,7 +302,7 @@ async def capture_and_generate(
             raise GenerationFailure("readiness did not report a reachable database")
 
         execute = response_json(
-            await client.post("/v1/operations/claim", json=payload),
+            await client.post("/v1/operations/claim", json=claim_request),
             "first claim",
             require_no_store=True,
         )
@@ -218,7 +311,7 @@ async def capture_and_generate(
         execution_token = require_string(execute, "execution_token", "first claim")
 
         in_progress = response_json(
-            await client.post("/v1/operations/claim", json=payload),
+            await client.post("/v1/operations/claim", json=claim_request),
             "matching active claim",
             require_no_store=True,
         )
@@ -230,7 +323,7 @@ async def capture_and_generate(
             await client.post(
                 f"/v1/operations/{operation_id}/resolve",
                 headers={"X-Execution-Token": execution_token},
-                json={"outcome": "SUCCEEDED", "result": result},
+                json=resolve_request,
             ),
             "successful resolution",
             require_no_store=True,
@@ -239,7 +332,7 @@ async def capture_and_generate(
             raise GenerationFailure("resolution did not produce SUCCEEDED")
 
         replay = response_json(
-            await client.post("/v1/operations/claim", json=payload),
+            await client.post("/v1/operations/claim", json=claim_request),
             "completed retry",
             require_no_store=True,
         )
@@ -260,6 +353,8 @@ async def capture_and_generate(
         template,
         base_url=base_url,
         github_raw_url=github_raw_url,
+        claim_request=claim_request,
+        resolve_request=resolve_request,
         health=health,
         readiness=readiness,
         execute=execute,
