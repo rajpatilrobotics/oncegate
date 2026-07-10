@@ -1,13 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
   "fluid": true,
   "regions": ["iad1"],
-  "functions": {
-    "app.py": {
-      "maxDuration": 30,
-      "excludeFiles": "{tests/**,scripts/**,migrations/**,docs/**,SKILL.md,SKILL.template.md}"
-    }
-  },
   "headers": [
     {
       "source": "/skill.md",

@@ -163,7 +163,7 @@ any state + changed intent  -> CONFLICT
 
 ## Vercel and static skill
 
-`vercel.json` declares Fluid Compute, `iad1`, and a 30-second limit for `app.py`. Tests, scripts, migrations, docs, and root skill sources are excluded from the function bundle.
+`vercel.json` declares Fluid Compute and `iad1`; the Vercel project setting caps the root FastAPI function at 30 seconds. `.vercelignore` excludes tests, scripts, migrations, docs, caches, and root skill sources from the deployment upload and function bundle.
 
 Vercel maps `public/skill.md` to `/skill.md` and adds:
 

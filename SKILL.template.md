@@ -131,7 +131,33 @@ Inspection safe actions are:
 
 ## 5. Service checks
 
+Fetch the service manifest:
+
+```bash
+curl -sS "$BASE_URL/"
+```
+
+Response:
+
+```json
+{
+  "service": "OnceGate",
+  "version": "1.0.0",
+  "description": "Safe retry coordination for irreversible AI-agent actions.",
+  "guarantee": "OnceGate grants at most one active execution permission per stable business key. It does not make an arbitrary downstream API literally exactly-once.",
+  "docs_url": "{{BASE_URL}}/docs",
+  "openapi_url": "{{BASE_URL}}/openapi.json",
+  "skill_url": "{{BASE_URL}}/skill.md",
+  "health_url": "{{BASE_URL}}/healthz",
+  "readiness_url": "{{BASE_URL}}/readyz"
+}
+```
+
 `/healthz` checks function liveness without querying PostgreSQL:
+
+```bash
+curl -sS "$BASE_URL/healthz"
+```
 
 ```json
 {{HEALTH_RESPONSE}}
@@ -139,22 +165,27 @@ Inspection safe actions are:
 
 `/readyz` checks database readiness:
 
+```bash
+curl -sS "$BASE_URL/readyz"
+```
+
 ```json
 {{READINESS_RESPONSE}}
 ```
 
-Useful endpoints:
+Complete endpoint reference:
 
-| Method | Path | Purpose |
-|---|---|---|
-| `POST` | `/v1/operations/claim` | Request one execution decision. |
-| `POST` | `/v1/operations/{operation_id}/resolve` | Record the known outcome using the private token. |
-| `GET` | `/v1/operations/{operation_id}` | Inspect durable state; never grants permission. |
-| `GET` | `/healthz` | Check function liveness. |
-| `GET` | `/readyz` | Check PostgreSQL readiness. |
-| `GET` | `/docs` | Read interactive API documentation. |
-| `GET` | `/openapi.json` | Read the OpenAPI contract. |
-| `GET` | `/skill.md` | Fetch these static agent instructions. |
+| Method | Path | Purpose | Curl and successful response |
+|---|---|---|---|
+| `GET` | `/` | Discover the service and canonical links. | `curl -sS "$BASE_URL/"` returns the JSON manifest shown above. |
+| `POST` | `/v1/operations/claim` | Request one execution decision. | Use the exact claim curl in section 1; it returns one of `EXECUTE`, `IN_PROGRESS`, `REPLAY`, `CONFLICT`, or `AMBIGUOUS`. |
+| `POST` | `/v1/operations/{operation_id}/resolve` | Record the known outcome using the private token. | Use the token-protected curl in section 3; the captured successful response is shown there. |
+| `GET` | `/v1/operations/{operation_id}` | Inspect durable state; never grants permission. | `curl -sS "$BASE_URL/v1/operations/$OPERATION_ID"` returns the captured inspection object in section 4. |
+| `GET` | `/healthz` | Check function liveness. | `curl -sS "$BASE_URL/healthz"` returns the health JSON shown above. |
+| `GET` | `/readyz` | Check PostgreSQL readiness. | `curl -sS "$BASE_URL/readyz"` returns the readiness JSON shown above. |
+| `GET` | `/docs` | Read interactive API documentation. | `curl -sS -o /dev/null -w '%{http_code}\n' "$BASE_URL/docs"` returns `200`; the response body is HTML. |
+| `GET` | `/openapi.json` | Read the OpenAPI contract. | `curl -sS "$BASE_URL/openapi.json"` returns the OpenAPI JSON document. |
+| `GET` | `/skill.md` | Fetch these static agent instructions. | `curl -sS "$BASE_URL/skill.md"` returns this Markdown document. |
 
 ## Error handling
 

@@ -1,0 +1,16 @@
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.venv
+__pycache__
+.env.example
+AGENTS.md
+CODEX_PHASE2_PROMPT.md
+/SKILL.md
+/SKILL.template.md
+TASKS.md
+alembic.ini
+docs
+migrations
+scripts
+tests

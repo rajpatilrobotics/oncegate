@@ -2,7 +2,11 @@
 
 OnceGate coordinates safe retries for irreversible agent actions such as payments, messages, bookings, deployments, and device commands.
 
-API base URL (pre-deployment local placeholder): `http://127.0.0.1:8000`
+API base URL: `https://oncegate.vercel.app`
+
+Hosted skill: `https://oncegate.vercel.app/skill.md`
+
+Source backup: `https://raw.githubusercontent.com/rajpatilrobotics/oncegate/main/SKILL.md`
 
 Never send passwords, access tokens, card data, or unnecessary personal information to this public demo service.
 
@@ -26,10 +30,10 @@ Never send passwords, access tokens, card data, or unnecessary personal informat
 
 Only `decision: EXECUTE` authorizes a side effect. Inspection never grants permission.
 
-## Claim an operation
+## 1. Claim an operation
 
 ```bash
-BASE_URL='http://127.0.0.1:8000'
+BASE_URL='https://oncegate.vercel.app'
 
 curl -sS -X POST "$BASE_URL/v1/operations/claim" \
   -H 'Content-Type: application/json' \
@@ -43,31 +47,49 @@ curl -sS -X POST "$BASE_URL/v1/operations/claim" \
   }'
 ```
 
-Synthetic response shape (the secret token is intentionally redacted):
+Captured `EXECUTE` response (the secret token is intentionally redacted):
 
 ```json
 {
-  "operation_id": "op_local_example",
-  "decision": "EXECUTE",
-  "state": "CLAIMED",
   "attempt": 1,
-  "fingerprint": "sha256:283fb6621e8634fe47c8940f0005474049970a61d061eb70b9c4d8f63054505b",
+  "decision": "EXECUTE",
   "execution_token": "[redacted after capture]",
-  "lease_expires_at": "2026-07-10T12:01:00Z",
+  "fingerprint": "sha256:9287fcb85015da56a43d2fc7a03b5bfbffa43f5c7e566a202d5d6263f25b6e0d",
+  "instruction": "Perform the external action once, then resolve this attempt.",
+  "lease_expires_at": "2026-07-10T14:02:50.100279Z",
+  "operation_id": "op_o2EmZA0nRUDZt9IohQ4kszgxrf1IngfV",
   "result": null,
-  "instruction": "Perform the external action once, then resolve this attempt."
+  "state": "CLAIMED"
 }
 ```
 
-Save the real `operation_id` and `execution_token` privately from your own response. Never print, log, or publish the token.
+Save the real `operation_id` and `execution_token` privately from your own response. Never print, log, publish, or reuse that token for another operation.
 
-## Perform the side effect only for EXECUTE
+An identical retry while the permission is active returns:
+
+```json
+{
+  "attempt": 1,
+  "decision": "IN_PROGRESS",
+  "execution_token": null,
+  "fingerprint": "sha256:9287fcb85015da56a43d2fc7a03b5bfbffa43f5c7e566a202d5d6263f25b6e0d",
+  "instruction": "Do not execute. Inspect the operation or wait for resolution.",
+  "lease_expires_at": "2026-07-10T14:02:50.100279Z",
+  "operation_id": "op_o2EmZA0nRUDZt9IohQ4kszgxrf1IngfV",
+  "result": null,
+  "state": "CLAIMED"
+}
+```
+
+## 2. Perform the side effect only for EXECUTE
 
 If and only if the claim decision is `EXECUTE`, call the external provider once. OnceGate does not call that provider for you.
 
 Do not execute for `IN_PROGRESS`, `REPLAY`, `CONFLICT`, `AMBIGUOUS`, an HTTP error, or a network error.
 
-## Resolve the known outcome
+## 3. Resolve the known outcome
+
+Keep the values from your private `EXECUTE` response in memory:
 
 ```bash
 OPERATION_ID='<operation_id from your EXECUTE response>'
@@ -84,6 +106,21 @@ curl -sS -X POST "$BASE_URL/v1/operations/$OPERATION_ID/resolve" \
 unset EXECUTION_TOKEN
 ```
 
+Captured resolution response:
+
+```json
+{
+  "attempt": 1,
+  "instruction": "The operation is complete. Future matching claims will replay this result.",
+  "operation_id": "op_o2EmZA0nRUDZt9IohQ4kszgxrf1IngfV",
+  "result": {
+    "provider_reference": "simulated-185790b6aa6946bc"
+  },
+  "safe_next_action": "USE_STORED_RESULT",
+  "state": "SUCCEEDED"
+}
+```
+
 Allowed outcomes:
 
 | Outcome | When it is truthful | Safe next action |
@@ -92,35 +129,124 @@ Allowed outcomes:
 | `NOT_EXECUTED` | You positively know the provider performed nothing. | Claim the same operation again. |
 | `UNKNOWN` | The result cannot be proven. | Reconcile; never retry automatically. |
 
-Repeating the identical resolution is safe. A different outcome or result for the same attempt returns HTTP 409.
+Repeating the identical resolution is safe. A different outcome or result for the same attempt returns HTTP 409 and must not be used to justify another side effect.
 
-## Handle retries and inspection
+## 4. Handle retries and inspection
 
-- Matching active claim: `IN_PROGRESS`; do not execute.
-- Matching successful claim: `REPLAY`; use the stored result without executing.
-- Changed action or intent with the same stable key: `CONFLICT`; stop.
-- Expired or explicitly unknown attempt: `AMBIGUOUS`; reconcile and do not retry the side effect.
+A matching claim after success returns `REPLAY` with the immutable result:
 
-Inspect state without granting permission:
+```json
+{
+  "attempt": 1,
+  "decision": "REPLAY",
+  "execution_token": null,
+  "fingerprint": "sha256:9287fcb85015da56a43d2fc7a03b5bfbffa43f5c7e566a202d5d6263f25b6e0d",
+  "instruction": "Do not execute. Use the stored result.",
+  "lease_expires_at": null,
+  "operation_id": "op_o2EmZA0nRUDZt9IohQ4kszgxrf1IngfV",
+  "result": {
+    "provider_reference": "simulated-185790b6aa6946bc"
+  },
+  "state": "SUCCEEDED"
+}
+```
+
+Inspect durable state without granting permission:
 
 ```bash
 curl -sS "$BASE_URL/v1/operations/$OPERATION_ID"
 ```
 
-Inspection safe actions are `WAIT`, `CLAIM_AGAIN`, `USE_STORED_RESULT`, and `RECONCILE`. Only a new claim response containing `EXECUTE` grants permission.
+Captured inspection response:
 
-## Service endpoints
+```json
+{
+  "action": "simulate_message",
+  "attempt": 1,
+  "fingerprint": "sha256:9287fcb85015da56a43d2fc7a03b5bfbffa43f5c7e566a202d5d6263f25b6e0d",
+  "idempotency_key": "demo-message:185790b6aa6946bc",
+  "lease_expires_at": null,
+  "operation_id": "op_o2EmZA0nRUDZt9IohQ4kszgxrf1IngfV",
+  "result": {
+    "provider_reference": "simulated-185790b6aa6946bc"
+  },
+  "safe_next_action": "USE_STORED_RESULT",
+  "scope": "skill-generation-185790b6aa6946bc",
+  "state": "SUCCEEDED"
+}
+```
 
-| Method | Path | Purpose |
-|---|---|---|
-| `POST` | `/v1/operations/claim` | Request one execution decision. |
-| `POST` | `/v1/operations/{operation_id}/resolve` | Record the known outcome using the private token. |
-| `GET` | `/v1/operations/{operation_id}` | Inspect durable state; never grants permission. |
-| `GET` | `/healthz` | Check function liveness without a database query. |
-| `GET` | `/readyz` | Check PostgreSQL readiness. |
-| `GET` | `/docs` | Read interactive API documentation. |
-| `GET` | `/openapi.json` | Read the OpenAPI contract. |
-| `GET` | `/skill.md` | Fetch the static agent instructions on Vercel. |
+Inspection safe actions are:
+
+- `WAIT`: an attempt is active; do not execute.
+- `CLAIM_AGAIN`: a prior attempt was proven not executed; claim again using the same key.
+- `USE_STORED_RESULT`: success is known; do not execute again.
+- `RECONCILE`: the outcome is uncertain; verify externally or ask a human.
+
+## 5. Service checks
+
+Fetch the service manifest:
+
+```bash
+curl -sS "$BASE_URL/"
+```
+
+Response:
+
+```json
+{
+  "service": "OnceGate",
+  "version": "1.0.0",
+  "description": "Safe retry coordination for irreversible AI-agent actions.",
+  "guarantee": "OnceGate grants at most one active execution permission per stable business key. It does not make an arbitrary downstream API literally exactly-once.",
+  "docs_url": "https://oncegate.vercel.app/docs",
+  "openapi_url": "https://oncegate.vercel.app/openapi.json",
+  "skill_url": "https://oncegate.vercel.app/skill.md",
+  "health_url": "https://oncegate.vercel.app/healthz",
+  "readiness_url": "https://oncegate.vercel.app/readyz"
+}
+```
+
+`/healthz` checks function liveness without querying PostgreSQL:
+
+```bash
+curl -sS "$BASE_URL/healthz"
+```
+
+```json
+{
+  "status": "ok",
+  "version": "1.0.0"
+}
+```
+
+`/readyz` checks database readiness:
+
+```bash
+curl -sS "$BASE_URL/readyz"
+```
+
+```json
+{
+  "database": "reachable",
+  "status": "ok",
+  "version": "1.0.0"
+}
+```
+
+Complete endpoint reference:
+
+| Method | Path | Purpose | Curl and successful response |
+|---|---|---|---|
+| `GET` | `/` | Discover the service and canonical links. | `curl -sS "$BASE_URL/"` returns the JSON manifest shown above. |
+| `POST` | `/v1/operations/claim` | Request one execution decision. | Use the exact claim curl in section 1; it returns one of `EXECUTE`, `IN_PROGRESS`, `REPLAY`, `CONFLICT`, or `AMBIGUOUS`. |
+| `POST` | `/v1/operations/{operation_id}/resolve` | Record the known outcome using the private token. | Use the token-protected curl in section 3; the captured successful response is shown there. |
+| `GET` | `/v1/operations/{operation_id}` | Inspect durable state; never grants permission. | `curl -sS "$BASE_URL/v1/operations/$OPERATION_ID"` returns the captured inspection object in section 4. |
+| `GET` | `/healthz` | Check function liveness. | `curl -sS "$BASE_URL/healthz"` returns the health JSON shown above. |
+| `GET` | `/readyz` | Check PostgreSQL readiness. | `curl -sS "$BASE_URL/readyz"` returns the readiness JSON shown above. |
+| `GET` | `/docs` | Read interactive API documentation. | `curl -sS -o /dev/null -w '%{http_code}\n' "$BASE_URL/docs"` returns `200`; the response body is HTML. |
+| `GET` | `/openapi.json` | Read the OpenAPI contract. | `curl -sS "$BASE_URL/openapi.json"` returns the OpenAPI JSON document. |
+| `GET` | `/skill.md` | Fetch these static agent instructions. | `curl -sS "$BASE_URL/skill.md"` returns this Markdown document. |
 
 ## Error handling
 
@@ -134,6 +260,7 @@ Inspection safe actions are `WAIT`, `CLAIM_AGAIN`, `USE_STORED_RESULT`, and `REC
 ## Safety reminders
 
 - Never create a new key to bypass `IN_PROGRESS`, `CONFLICT`, or `AMBIGUOUS`.
+- Array order is part of intent. Object key order is not.
 - Leases do not prove the external action failed. An unresolved expiry becomes `AMBIGUOUS`.
 - This public hackathon deployment has no tenant authentication; use harmless demo data.
 - OnceGate coordinates retries and grants at most one active execution permission per stable business key. It detects conflicts, replays known results, and stops on uncertain outcomes. It does not make an arbitrary downstream API literally exactly-once.
