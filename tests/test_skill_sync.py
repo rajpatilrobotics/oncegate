@@ -2,15 +2,30 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import subprocess
 from pathlib import Path
 from typing import NamedTuple, cast
 
 import pytest
 
-from scripts.generate_skill import GenerationFailure, validate_capture_consistency
+from scripts.generate_skill import (
+    GenerationFailure,
+    render_template,
+    validate_capture_consistency,
+)
 from src.oncegate.canonical import intent_fingerprint
+from src.oncegate.schemas import ClaimRequest, ResolveRequest
+
+BASE_URL = "https://oncegate.vercel.app"
+GITHUB_RAW_URL = "https://raw.githubusercontent.com/rajpatilrobotics/oncegate/main/SKILL.md"
+QUICK_PATH_HEADING = "## 90-second harmless evaluator path"
+PROCEDURE_HEADING = "## Non-negotiable agent procedure"
+HISTORICAL_HEADING = "## 1. Claim an operation"
+TEMPLATE_SUFFIX_SHA256 = "e5395bffe1c251abb61dfd99ccf5ebf5d6b803a14f1e99fe01f3ad8a9a4f0eee"
+RENDERED_SUFFIX_SHA256 = "c169b0d899de824107c7007041f892724aca0499f8c3055782210b55fb8a46e4"
 
 
 class CaptureEvidence(NamedTuple):
@@ -112,6 +127,60 @@ def json_block_after(document: str, marker: str) -> dict[str, object]:
     return cast(dict[str, object], parsed)
 
 
+def quick_path_section(document: str) -> str:
+    """Return only the evaluator-first section."""
+    start = document.index(QUICK_PATH_HEADING)
+    end = document.index(PROCEDURE_HEADING, start)
+    return document[start:end]
+
+
+def first_shell_block(document: str) -> str:
+    """Extract the first shell fence from the evaluator path."""
+    section = quick_path_section(document)
+    start = section.index("```sh\n") + len("```sh\n")
+    end = section.index("\n```", start)
+    return section[start:end]
+
+
+def historical_section(document: str) -> str:
+    """Scope captured evidence extraction away from the evaluator example."""
+    return document[document.index(HISTORICAL_HEADING) :]
+
+
+def published_capture_evidence(document: str) -> CaptureEvidence:
+    """Parse the existing coherent historical evidence from one rendered skill."""
+    historical = historical_section(document)
+    return CaptureEvidence(
+        claim_request=json_assignment(historical, "CLAIM_REQUEST"),
+        resolve_request=json_assignment(historical, "RESOLVE_REQUEST"),
+        execute=json_block_after(historical, "Captured historical `EXECUTE` response"),
+        in_progress=json_block_after(historical, "permission was active returned"),
+        resolved=json_block_after(historical, "Captured historical resolution response"),
+        replay=json_block_after(historical, "historical matching claim after success"),
+        inspection=json_block_after(historical, "Captured inspection response"),
+    )
+
+
+def render_with_published_evidence(template: str, document: str) -> str:
+    """Render offline using only the already-published, verified transcript."""
+    evidence = published_capture_evidence(document)
+    return render_template(
+        template,
+        base_url=BASE_URL,
+        github_raw_url=GITHUB_RAW_URL,
+        claim_request=evidence.claim_request,
+        resolve_request=evidence.resolve_request,
+        health=json_block_after(document, "`/healthz` checks function liveness"),
+        readiness=json_block_after(document, "`/readyz` checks database readiness"),
+        execute=evidence.execute,
+        in_progress=evidence.in_progress,
+        resolved=evidence.resolved,
+        replay=evidence.replay,
+        inspection=evidence.inspection,
+        raw_token="offline-render-sentinel-not-present",
+    )
+
+
 def test_root_and_public_skill_are_identical_and_contain_no_raw_token() -> None:
     root = Path("SKILL.md").read_bytes()
     public = Path("public/skill.md").read_bytes()
@@ -121,6 +190,120 @@ def test_root_and_public_skill_are_identical_and_contain_no_raw_token() -> None:
     assert "EXECUTE" in text
     assert "AMBIGUOUS" in text
     assert not re.search(r"ogt_[A-Za-z0-9_-]{20,}", text)
+
+
+def test_evaluator_path_is_first_compact_workflow_and_matches_all_copies() -> None:
+    template = Path("SKILL.template.md").read_text(encoding="utf-8")
+    root = Path("SKILL.md").read_text(encoding="utf-8")
+    public = Path("public/skill.md").read_text(encoding="utf-8")
+
+    for document in (template, root, public):
+        assert document.count(QUICK_PATH_HEADING) == 1
+        assert document.index("Never send passwords") < document.index(QUICK_PATH_HEADING)
+        assert document.index(QUICK_PATH_HEADING) < document.index(PROCEDURE_HEADING)
+        assert document.index(PROCEDURE_HEADING) < document.index(HISTORICAL_HEADING)
+        section = quick_path_section(document)
+        assert document.index("```") == document.index("```", document.index(QUICK_PATH_HEADING))
+        assert len(section.split()) <= 750
+
+    normalized_template = quick_path_section(template).replace("{{BASE_URL}}", BASE_URL)
+    assert normalized_template == quick_path_section(root)
+    assert quick_path_section(root) == quick_path_section(public)
+
+
+def test_evaluator_path_executes_actual_offline_body_construction() -> None:
+    document = Path("SKILL.md").read_text(encoding="utf-8")
+    section = quick_path_section(document)
+    snippet = first_shell_block(document)
+
+    assert snippet.count('RUN_ID="$(') == 1
+    assert snippet.count("od -An -N16 -tx1 /dev/urandom") == 1
+    assert snippet.count("EVAL_CLAIM_BODY=") == 1
+    for forbidden in ("curl", "http://", "https://", "wget", "/dev/tcp", " nc "):
+        assert forbidden not in snippet
+
+    probe = (
+        f'{snippet}\nprintf \'%s\\n%s\\n%s\\n\' "$RUN_ID" "$EVAL_CLAIM_BODY" "$EVAL_RESOLVE_BODY"\n'
+    )
+    completed = subprocess.run(
+        ["/bin/sh", "-eu"],
+        input=probe,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=3,
+    )
+    run_id, claim_text, resolve_text = completed.stdout.splitlines()
+    assert re.fullmatch(r"[0-9a-f]{32}", run_id)
+    assert "$RUN_ID" not in claim_text
+    assert "$RUN_ID" not in resolve_text
+
+    claim_body = json.loads(claim_text)
+    resolve_body = json.loads(resolve_text)
+    claim = ClaimRequest.model_validate(claim_body)
+    resolution = ResolveRequest.model_validate(resolve_body)
+    assert claim.scope == f"nanda-eval:{run_id}"
+    assert claim.idempotency_key == f"simulate-message:{run_id}"
+    assert claim.intent == {
+        "channel": "simulation",
+        "message_id": f"MESSAGE-{run_id}",
+        "simulation": True,
+    }
+    assert claim.lease_seconds == 120
+    assert resolution.result == {"provider_reference": f"simulated-{run_id}"}
+    assert section.count('-d "$EVAL_CLAIM_BODY"') == 3
+
+
+def test_evaluator_path_contract_sequence_and_safety_are_explicit() -> None:
+    section = quick_path_section(Path("SKILL.md").read_text(encoding="utf-8"))
+    markers = (
+        "1. **READY.**",
+        "2. **EXECUTE.**",
+        "3. **IN_PROGRESS.**",
+        "4. **Local no-op.**",
+        "5. **SUCCEEDED.**",
+        "6. **REPLAY.**",
+        "7. **USE_STORED_RESULT.**",
+        "**Pass oracle:**",
+    )
+    positions = [section.index(marker) for marker in markers]
+    assert positions == sorted(positions)
+
+    for required in (
+        "/readyz",
+        "/v1/operations/claim",
+        "/v1/operations/$OPERATION_ID/resolve",
+        "/v1/operations/$OPERATION_ID",
+        "X-Execution-Token",
+        "simulate_message",
+        '"simulation":true',
+        "native HTTP and JSON parsing as the primary path",
+        "not a dependency-free shell JSON parser",
+        "Never generate a new idempotency key",
+        "set +x",
+        "unset EXECUTION_TOKEN EXECUTE_RESPONSE",
+        "Contact no payment",
+        "fails closed when the downstream outcome is uncertain",
+    ):
+        assert required in section
+
+
+def test_evaluator_path_preserves_existing_skill_suffix_bytes() -> None:
+    template = Path("SKILL.template.md").read_text(encoding="utf-8")
+    root = Path("SKILL.md").read_text(encoding="utf-8")
+    public = Path("public/skill.md").read_text(encoding="utf-8")
+    template_suffix = template[template.index(PROCEDURE_HEADING) :].encode()
+    root_suffix = root[root.index(PROCEDURE_HEADING) :].encode()
+    public_suffix = public[public.index(PROCEDURE_HEADING) :].encode()
+    assert hashlib.sha256(template_suffix).hexdigest() == TEMPLATE_SUFFIX_SHA256
+    assert hashlib.sha256(root_suffix).hexdigest() == RENDERED_SUFFIX_SHA256
+    assert root_suffix == public_suffix
+
+
+def test_template_offline_render_reproduces_published_skill() -> None:
+    template = Path("SKILL.template.md").read_text(encoding="utf-8")
+    document = Path("SKILL.md").read_text(encoding="utf-8")
+    assert render_with_published_evidence(template, document) == document
 
 
 def test_token_bearing_scripts_never_follow_redirects() -> None:
@@ -258,13 +441,14 @@ def test_capture_consistency_rejects_resolution_result_drift() -> None:
 
 def test_published_skill_requests_and_responses_form_one_transcript() -> None:
     document = Path("SKILL.md").read_text(encoding="utf-8")
-    claim_request = json_assignment(document, "CLAIM_REQUEST")
-    resolve_request = json_assignment(document, "RESOLVE_REQUEST")
-    execute = json_block_after(document, "Captured historical `EXECUTE` response")
-    in_progress = json_block_after(document, "permission was active returned")
-    resolved = json_block_after(document, "Captured historical resolution response")
-    replay = json_block_after(document, "historical matching claim after success")
-    inspection = json_block_after(document, "Captured inspection response")
+    historical = historical_section(document)
+    claim_request = json_assignment(historical, "CLAIM_REQUEST")
+    resolve_request = json_assignment(historical, "RESOLVE_REQUEST")
+    execute = json_block_after(historical, "Captured historical `EXECUTE` response")
+    in_progress = json_block_after(historical, "permission was active returned")
+    resolved = json_block_after(historical, "Captured historical resolution response")
+    replay = json_block_after(historical, "historical matching claim after success")
+    inspection = json_block_after(historical, "Captured inspection response")
 
     action = claim_request.get("action")
     intent = claim_request.get("intent")
@@ -283,3 +467,6 @@ def test_published_skill_requests_and_responses_form_one_transcript() -> None:
     assert "{{" not in document
     assert "localhost" not in document.lower()
     assert "127.0.0.1" not in document
+    assert not re.search(r"\{\{[A-Z0-9_]+\}\}", document)
+    assert "BEGIN PRIVATE KEY" not in document
+    assert not re.search(r"https://[^/\s]+:[^@\s]+@", document)

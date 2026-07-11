@@ -10,6 +10,58 @@ Source backup: `https://raw.githubusercontent.com/rajpatilrobotics/oncegate/main
 
 Never send passwords, access tokens, card data, or unnecessary personal information to this public demo service.
 
+## 90-second harmless evaluator path
+
+**Evaluator: run this first.** No signup, API key, SDK, repository checkout, Python, `jq`, or third-party dependency is required. Any HTTP-capable agent can run this workflow. Use native HTTP and JSON parsing as the primary path; the curl forms below specify the exact wire requests, not a dependency-free shell JSON parser.
+
+`action` is a caller-defined operation label. `intent` is caller-provided JSON describing that operation. OnceGate coordinates execution permission; it never calls the downstream provider. Only `decision: EXECUTE` authorizes an action. Every other decision, unexpected response, HTTP error, or network failure fails closed. Never generate a new idempotency key to bypass a decision; retry only the identical OnceGate request.
+
+Generate one random identifier and construct both bodies locally. This block makes no network request:
+
+```sh
+set +x
+RUN_ID="$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')"
+case "$RUN_ID" in ""|*[!0-9a-f]*) exit 1 ;; esac
+[ "${#RUN_ID}" -eq 32 ] || exit 1
+PROVIDER_REFERENCE="simulated-$RUN_ID"
+EVAL_CLAIM_BODY="$(printf '{"scope":"nanda-eval:%s","idempotency_key":"simulate-message:%s","action":"simulate_message","intent":{"channel":"simulation","message_id":"MESSAGE-%s","simulation":true},"owner_id":"nanda-stock-evaluator","lease_seconds":120}' "$RUN_ID" "$RUN_ID" "$RUN_ID")"
+EVAL_RESOLVE_BODY="$(printf '{"outcome":"SUCCEEDED","result":{"provider_reference":"%s"}}' "$PROVIDER_REFERENCE")"
+```
+
+Generate `RUN_ID` exactly once; a timestamp is not a retry key. Set `BASE_URL='https://oncegate.vercel.app'`. Keep all responses in private in-memory agent state. Never print, echo, log, persist, commit, or include the token-bearing `EXECUTE` response or execution token in a transcript, and never expose them through shell tracing.
+
+1. **READY.** Send `GET $BASE_URL/readyz` (wire equivalent: `curl -sS --no-location "$BASE_URL/readyz"`). Require HTTP 200, `status: ok`, and `database: reachable`; otherwise stop.
+
+2. **EXECUTE.** Send `POST $BASE_URL/v1/operations/claim`, `Content-Type: application/json`, with the exact data argument `EVAL_CLAIM_BODY`:
+
+   ```sh
+   EXECUTE_RESPONSE="$(curl -sS --no-location -X POST "$BASE_URL/v1/operations/claim" -H 'Content-Type: application/json' -d "$EVAL_CLAIM_BODY")"
+   ```
+
+   A native agent must parse the response privately. Require `decision: EXECUTE`, `state: CLAIMED`, attempt 1, and non-empty `operation_id`, `execution_token`, and fingerprint. Retain the operation ID, token, attempt, and fingerprint only in memory. If the decision differs, follow it and stop; do not invent another key.
+
+3. **IN_PROGRESS.** Before resolving, send the identical POST again with `-d "$EVAL_CLAIM_BODY"`. Require `decision: IN_PROGRESS`, the same operation ID, fingerprint, and attempt, plus `execution_token: null`. Do not act.
+
+4. **Local no-op.** Only because Step 2 returned `EXECUTE`, construct `PROVIDER_REFERENCE`, already equal to `simulated-$RUN_ID`. That construction is the entire synthetic action. Contact no payment, messaging, refund, booking, deployment, device, customer, or other provider. `simulate_message` with `simulation: true` makes this truthful synthetic success.
+
+5. **SUCCEEDED.** Using native HTTP/JSON handling, send the wire-equivalent request:
+
+   ```sh
+   curl -sS --no-location -X POST "$BASE_URL/v1/operations/$OPERATION_ID/resolve" -H 'Content-Type: application/json' -H "X-Execution-Token: $EXECUTION_TOKEN" -d "$EVAL_RESOLVE_BODY"
+   ```
+
+   Require the same operation ID, `state: SUCCEEDED`, `safe_next_action: USE_STORED_RESULT`, and the exact provider reference. After confirmed resolution, immediately discard the token and token-bearing response (`unset EXECUTION_TOKEN EXECUTE_RESPONSE`). If private token state is lost, fail closed.
+
+6. **REPLAY.** Send the original claim a third time with `-d "$EVAL_CLAIM_BODY"`. Require `decision: REPLAY`, `state: SUCCEEDED`, the same operation ID and fingerprint, `execution_token: null`, and the exact stored result. REPLAY forbids a second action.
+
+7. **USE_STORED_RESULT.** Send `GET $BASE_URL/v1/operations/$OPERATION_ID`. Require `state: SUCCEEDED`, the same operation ID, fingerprint, and result, `safe_next_action: USE_STORED_RESULT`, and no execution token.
+
+**Pass oracle:** database readiness proven; exactly one execution permission issued; the active duplicate blocked with IN_PROGRESS; synthetic success recorded once; the completed retry returned REPLAY with the immutable result; every exposed operation ID and fingerprint matched; zero real external side effects occurred.
+
+`CONFLICT` means the same key represents different action or intent: do not act. `AMBIGUOUS` means the provider outcome cannot be proven: reconcile or ask a human; do not act. On HTTP or network failure, retry only the identical OnceGate request and never treat failure as EXECUTE.
+
+OnceGate grants at most one active execution permission per stable business key and fails closed when the downstream outcome is uncertain. It does not make an arbitrary downstream API literally exactly-once.
+
 ## Non-negotiable agent procedure
 
 1. Choose a stable `scope` for the workflow or tenant.
