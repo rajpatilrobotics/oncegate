@@ -1,51 +1,136 @@
 # OnceGate
 
-**Safe retries for irreversible agent actions.**
+**Safe retries for irreversible AI-agent actions.**
 
-OnceGate is a small coordination API for agents that are about to send money, email a customer, book travel, deploy software, or trigger another side effect. An agent claims one stable business operation, follows one of five decisions, and records the known outcome.
+OnceGate is a durable safety interlock for agents that are about to send money, message a customer, book travel, deploy software, command a device, or perform another side effect. Before acting, an agent asks OnceGate whether this stable business operation may execute, must wait, has already completed, conflicts with earlier intent, or requires reconciliation.
 
-> OnceGate coordinates retries and grants at most one active execution permission per stable business key. It detects conflicts, replays known results, and stops on uncertain outcomes. It does not make an arbitrary downstream API literally exactly-once.
+[Live service](https://oncegate.vercel.app) · [90-second hosted SkillMD](https://oncegate.vercel.app/skill.md) · [API docs](https://oncegate.vercel.app/docs) · [OpenAPI](https://oncegate.vercel.app/openapi.json) · [Readiness](https://oncegate.vercel.app/readyz) · [Source](https://github.com/rajpatilrobotics/oncegate) · [Verified NANDA registry record](https://nandatown.projectnanda.org/api/skills/b7e8fd93-baf1-4980-80df-51ae942f694f)
 
-## Why it exists
+> **PostgreSQL concurrency proof:** 20 simultaneous matching claims produce exactly **1 `EXECUTE`** and **19 `IN_PROGRESS`** decisions. After success, 20 matching retries return `REPLAY` with the same immutable result.
 
-Agents retry after timeouts, crashes, and lost responses. Retrying an irreversible tool call blindly can duplicate the action. OnceGate gives every retry the same small protocol:
+> OnceGate grants at most one active execution permission per stable business key and fails closed when the downstream outcome is uncertain. It does not make an arbitrary downstream API literally exactly-once.
 
-| Decision | Agent behavior |
+## Judge it in 90 seconds
+
+No signup, API key, SDK, repository checkout, or external provider is required.
+
+1. Give a clean stock agent only this URL:
+
+   ```text
+   https://oncegate.vercel.app/skill.md
+   ```
+
+2. Give it this task:
+
+   > Using only this SkillMD, demonstrate a harmless OnceGate operation. Prove that an active retry cannot execute twice and that a completed retry returns the stored result. Perform no real external side effect.
+
+3. The hosted SkillMD guides the agent through one synthetic operation with one stable key. The deterministic pass oracle is:
+
+   ```text
+   READY → EXECUTE → IN_PROGRESS → SUCCEEDED → REPLAY → USE_STORED_RESULT
+   ```
+
+The evaluator path constructs only a local simulated provider reference. It never calls a payment, messaging, booking, deployment, device, refund, customer, or other downstream provider. The execution token stays private and is discarded after resolution.
+
+A safe read-only check is available immediately:
+
+```bash
+curl --no-location https://oncegate.vercel.app/readyz
+```
+
+```json
+{"status":"ok","database":"reachable","version":"1.0.0"}
+```
+
+## NandaHack Phase 2 fit
+
+The [official Phase 2 rubric](https://nandahack.media.mit.edu/) scores usefulness, creativity, ease of setup, and whether a stock agent succeeds using only `SKILL.md`.
+
+| Criterion | OnceGate evidence |
+|---|---|
+| **Useful** | Prevents concurrent retries from receiving duplicate execution permission and fails closed when the downstream result is uncertain. |
+| **Creative** | Applies one provider-independent permission, resolution, replay, conflict, and ambiguity protocol across otherwise unrelated agent tools. |
+| **Easy to set up** | The evaluator uses an anonymous public HTTPS API with no account, key, SDK, clone, or real provider action. |
+| **Skill-only success** | The hosted SkillMD contains exact wire requests, expected decisions, token-safety rules, a real historical transcript, numbered instructions, and a deterministic pass oracle. |
+
+OnceGate is a service for agents, not another agent and not a wrapper around one specific provider.
+
+## Why agents need it
+
+Agents retry after timeouts, crashes, and lost responses. Blindly repeating an irreversible call can create a second payment, booking, email, deployment, refund, or physical command. Downstream APIs expose inconsistent idempotency mechanisms, and a timeout still cannot prove what the provider did.
+
+OnceGate gives every retry the same five-decision protocol:
+
+| Decision | Required agent behavior |
 |---|---|
 | `EXECUTE` | Perform the external action once, then resolve this attempt. |
 | `IN_PROGRESS` | Do not act; another execution permission is active. |
 | `REPLAY` | Do not act; use the stored successful result. |
-| `CONFLICT` | Do not act; the stable key was reused for different intent. |
-| `AMBIGUOUS` | Do not act; reconcile the external outcome or ask a human. |
+| `CONFLICT` | Do not act; the stable key represents different action or intent. |
+| `AMBIGUOUS` | Do not act; reconcile the provider outcome or ask a human. |
 
-OnceGate itself never calls the payment, email, booking, deployment, or device API.
+Only `EXECUTE` authorizes an action. OnceGate itself never invokes the downstream provider.
 
-## Architecture
+## Proof, not promises
+
+The current release passes **98 automated tests**, including **six real PostgreSQL concurrency tests**.
+
+| Property | Reproducible evidence |
+|---|---|
+| One active permission | [PostgreSQL concurrency tests](tests/test_concurrency_postgres.py) and [20-way demo](scripts/concurrency_demo.py) |
+| Replay, conflict, expiry, and ambiguity | [State-machine tests](tests/test_state_machine.py) and [evaluation plan](docs/EVALS.md) |
+| Strict public contract and stable errors | [API tests](tests/test_api.py) and [API contract](docs/API.md) |
+| Canonical SHA-256 intent fingerprints | [Canonicalization tests](tests/test_canonical.py) |
+| Durable schema and restart persistence | [Migration tests](tests/test_migrations.py) |
+| Evaluator-first instructions, token safety, and byte-identical SkillMD copies | [SkillMD tests](tests/test_skill_sync.py) |
+
+The concurrency demo uses independent HTTP requests and randomized harmless data. It performs zero real external side effects and never prints execution tokens.
+
+## How it works
 
 ```text
-Agent -> anonymous Vercel HTTPS -> FastAPI Python Function (iad1)
-                                      |
-                                      v
-                               Neon PostgreSQL (US East)
-
-/skill.md -> Vercel static public/skill.md
+Agent ── anonymous HTTPS ──> Vercel
+                              ├── /skill.md → static public/skill.md
+                              └── FastAPI Python Function (iad1)
+                                           │
+                                           ▼
+                                    Neon PostgreSQL
 ```
 
-PostgreSQL uniqueness, transactions, and row locks are the correctness boundary. Vercel function memory, warm instances, and local files are not coordination state. Runtime traffic uses a pooled Neon connection; approval-gated Alembic migrations use the direct connection.
+PostgreSQL is the sole coordination authority. A unique `(scope, idempotency_key)` constraint elects the operation; transactions and row locks serialize claims and resolutions; a partial unique index permits at most one active attempt. Vercel function memory, warm instances, and local files are never authoritative.
 
-See [API contract](docs/API.md), [architecture](docs/ARCHITECTURE.md), [evaluations](docs/EVALS.md), and [product requirements](docs/PRD.md).
+Execution tokens are returned only to the one `EXECUTE` caller, stored only as 32-byte SHA-256 digests, and excluded from inspection responses and logs.
 
-## Requirements
+Read the full [architecture](docs/ARCHITECTURE.md) and [product requirements](docs/PRD.md).
+
+## Public interface
+
+Base URL: `https://oncegate.vercel.app`
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/` | Service manifest and canonical links |
+| `POST` | `/v1/operations/claim` | Request `EXECUTE`, `IN_PROGRESS`, `REPLAY`, `CONFLICT`, or `AMBIGUOUS` |
+| `POST` | `/v1/operations/{operation_id}/resolve` | Record `SUCCEEDED`, `NOT_EXECUTED`, or `UNKNOWN` using the private token |
+| `GET` | `/v1/operations/{operation_id}` | Inspect durable state without granting permission |
+| `GET` | `/healthz` | Function liveness without a database query |
+| `GET` | `/readyz` | PostgreSQL readiness |
+| `GET` | `/docs` | Interactive FastAPI documentation |
+| `GET` | `/openapi.json` | Machine-readable API contract |
+| `GET` | `/skill.md` | Static agent instructions |
+
+The complete request, response, validation, size, cache, and error contract is in [docs/API.md](docs/API.md).
+
+## Local development
+
+Requirements:
 
 - macOS or Linux
 - Python 3.12
 - [`uv`](https://docs.astral.sh/uv/)
-- PostgreSQL 14 or newer for local development and tests
-- Vercel CLI only when verifying static routing or performing an approved deployment
+- PostgreSQL 14 or newer
 
-## Local setup
-
-Install project-local dependencies and create isolated databases:
+Install the locked project dependencies and create isolated databases:
 
 ```bash
 uv sync --locked --all-groups
@@ -55,14 +140,14 @@ createdb oncegate_test
 
 Copy `.env.example` to `.env` only for local use. Never commit `.env` or a database URL.
 
-Apply the tracked schema using the direct migration URL:
+Apply the schema:
 
 ```bash
 DATABASE_URL_UNPOOLED='postgresql+psycopg:///oncegate_dev' \
   uv run alembic upgrade head
 ```
 
-Start the dynamic FastAPI routes:
+Start the local API:
 
 ```bash
 DATABASE_URL='postgresql+psycopg:///oncegate_dev' \
@@ -70,54 +155,19 @@ PUBLIC_BASE_URL='http://127.0.0.1:8000' \
   uv run uvicorn src.oncegate.main:app --host 127.0.0.1 --port 8000
 ```
 
-Then inspect:
+Then inspect the local service:
 
 ```bash
 curl -fsS http://127.0.0.1:8000/healthz
 curl -fsS http://127.0.0.1:8000/readyz
 open http://127.0.0.1:8000/docs
-uv run python scripts/live_smoke.py --base-url http://127.0.0.1:8000
 ```
 
-`/skill.md` is deliberately not mounted in FastAPI. Vercel serves `public/skill.md` statically. `vercel dev` requires an approved project link, so defer this check until the Vercel resource/linking gate has been approved:
+Vercel, not FastAPI, serves `/skill.md` from `public/skill.md`.
 
-```bash
-vercel dev
-curl -i http://127.0.0.1:3000/skill.md
-```
+### Local verification
 
-## API workflow
-
-Choose one stable scope and idempotency key for the business action. Reuse both for every retry; never add a timestamp or make a new key after a timeout.
-
-```bash
-BASE_URL='http://127.0.0.1:8000'
-
-curl -sS -X POST "$BASE_URL/v1/operations/claim" \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "scope":"demo",
-    "idempotency_key":"refund:ORD-1042",
-    "action":"refund_order",
-    "intent":{"order_id":"ORD-1042","amount_cents":2500,"currency":"USD"},
-    "owner_id":"demo-agent",
-    "lease_seconds":60
-  }'
-```
-
-Only a response containing `"decision":"EXECUTE"` authorizes the caller to perform the external action. Keep its execution token private. After the provider outcome is known, send the token in `X-Execution-Token` to:
-
-```text
-POST /v1/operations/{operation_id}/resolve
-```
-
-Use `SUCCEEDED` after positive confirmation, `NOT_EXECUTED` only after positive proof that nothing happened, and `UNKNOWN` when the external result cannot be proven. Inspection at `GET /v1/operations/{operation_id}` never grants permission.
-
-The complete request, response, error, and size contract is in [docs/API.md](docs/API.md). Agent-facing instructions are in [SKILL.md](SKILL.md).
-
-## Verification
-
-Run the local quality gate:
+Run the locked quality gate:
 
 ```bash
 DATABASE_URL_UNPOOLED='postgresql+psycopg:///oncegate_dev' \
@@ -130,11 +180,9 @@ ONCEGATE_TEST_DATABASE_URL='postgresql+psycopg:///oncegate_test' \
 ONCEGATE_TEST_DATABASE_URL='postgresql+psycopg:///oncegate_test' \
   uv run pytest -q -s tests/test_concurrency_postgres.py
 git diff --check
-git status --short
-rg -n --glob '!.venv/**' --glob '!.git/**' '[[:blank:]]+$' .
 ```
 
-Run the HTTP concurrency demonstration against a disposable local or explicitly approved public environment:
+Run the harmless concurrency demonstration against a disposable local environment:
 
 ```bash
 uv run python scripts/concurrency_demo.py \
@@ -142,75 +190,35 @@ uv run python scripts/concurrency_demo.py \
   --claims 20
 ```
 
-Expected headline: **20 matching retries, 1 `EXECUTE`, 19 `IN_PROGRESS`; after success, 20 `REPLAY`.** The script randomizes demo identifiers, never invokes a real side effect, and never prints execution tokens.
+## SkillMD and production delivery
 
-After public demo writes are explicitly approved, run the production gates with the canonical, non-redirecting origin:
+`SKILL.template.md` is the source of truth. `SKILL.md` and `public/skill.md` must remain byte-for-byte identical, while Vercel serves the public copy as a static Markdown asset.
 
-```bash
-BASE_URL='https://<real-production-domain>'
-uv run python scripts/live_smoke.py --base-url "$BASE_URL" --check-skill
-uv run python scripts/concurrency_demo.py --base-url "$BASE_URL" --claims 20
-cmp SKILL.md public/skill.md
-```
+The tracked generator captures a real harmless operation and therefore creates one public database record. Run it only with explicit public-write approval; it retains the execution token in memory, resolves immediately, redacts the token, validates transcript consistency, and refuses unsafe output.
 
-The live smoke verifies anonymous root, docs, OpenAPI, health, readiness, static skill safety/headers, all five decisions, inspection, resolution, and first/warm latency below 30 seconds. Both scripts refuse redirects so an execution token cannot be forwarded to another origin.
-
-## Static skill generation
-
-Before deployment, `SKILL.md` and `public/skill.md` are identical local-development instructions with synthetic, explicitly redacted examples. Their localhost/example URLs are a hard deployment blocker, not publishable output.
-
-After a production URL exists and public demo writes are approved, generate real examples:
-
-```bash
-uv run python scripts/generate_skill.py \
-  --base-url https://oncegate.example.vercel.app \
-  --github-raw-url https://raw.githubusercontent.com/rajpatilrobotics/oncegate/main/SKILL.md
-```
-
-The generator:
-
-- requires HTTPS;
-- uses a randomized harmless demo operation;
-- captures `EXECUTE`, `IN_PROGRESS`, resolution, inspection, and `REPLAY` responses;
-- keeps the execution token only in memory and resolves it immediately;
-- replaces the captured token with an explicit redaction;
-- renders `SKILL.md` and `public/skill.md` from one template and verifies identical bytes;
-- refuses to write unresolved placeholders, localhost URLs, or raw tokens.
-
-Review both outputs before any commit or deployment.
-
-## Vercel + Neon deployment sequence
-
-External actions are intentionally approval-gated. After explicit approval:
-
-1. Use the connected Neon MCP to create `oncegate` in `aws-us-east-1`; use the Vercel Neon Marketplace integration only if MCP authentication fails. Keep pooled and direct URLs secret.
-2. Create/link Vercel, keep one standard-size function in `iad1`, enable Fluid Compute, cap it at 30 seconds, and reserve the production domain.
-3. Configure pooled `DATABASE_URL` and `PUBLIC_BASE_URL` for Preview and Production.
-4. Run Alembic once against `DATABASE_URL_UNPOOLED`; never run migrations in a function import, invocation, or build.
-5. Verify a Preview anonymously, including twenty-way concurrency, before promotion.
-6. After separate approval for harmless public writes, generate the final skill from real Production responses, review it, deploy through another verified Preview, then promote.
-7. Confirm `/skill.md` is static Markdown and `SKILL.md` equals `public/skill.md` byte-for-byte.
-
-Do not commit, push, create cloud resources, migrate Production, deploy, perform public demo writes, or submit to the NANDA registry without the user’s explicit approval for that step.
+Production is deployed from `main` through Vercel's Git integration. The service runs as one Fluid Compute FastAPI function in `iad1`; runtime traffic uses a pooled Neon PostgreSQL connection. Database migrations remain explicit release actions and never run during import, build, or invocation.
 
 ## Security and limitations
 
-- The hackathon service has no tenant authentication. Use demo data only.
-- Never put passwords, API tokens, card data, or unnecessary personal data in keys, intent, or result objects.
-- Raw execution tokens are returned once and stored only as SHA-256 digests.
-- Logs omit tokens and complete payloads.
-- An expired or uncertain attempt becomes `AMBIGUOUS`; OnceGate never silently grants another execution permission.
-- Downstream reconciliation remains necessary when the provider outcome is unknown.
+- The public hackathon service has no tenant authentication. Use harmless demo data only.
+- Never put passwords, API tokens, card data, or unnecessary personal information in keys, intent, or result objects.
+- OnceGate grants execution permission but never performs the downstream action.
+- An expired or explicitly uncertain attempt becomes `AMBIGUOUS`; it never silently grants another permission.
+- Downstream reconciliation or human review remains necessary when the provider outcome is unknown.
+- OnceGate does not provide literal exactly-once execution across arbitrary external systems.
 
 ## Repository map
 
 ```text
-app.py                 Vercel ASGI entrypoint
-src/oncegate/          FastAPI, validation, and transactional service
-migrations/            approval-gated Alembic schema
-tests/                 contract, state, migration, and PostgreSQL concurrency tests
-scripts/               safe smoke, concurrency, and skill-generation tools
-public/skill.md         Vercel static skill
-SKILL.md                repository copy of the exact same skill
-docs/                   product, API, architecture, and evaluation references
+app.py                  Vercel ASGI entrypoint
+src/oncegate/           FastAPI, validation, and transactional service
+migrations/             Alembic schema
+tests/                  API, state, migration, SkillMD, and concurrency tests
+scripts/                Safe smoke, concurrency, and generation tools
+SKILL.template.md       Agent-instruction source template
+SKILL.md                Repository agent instructions
+public/skill.md         Byte-identical static Vercel copy
+docs/                   Product, API, architecture, and evaluation references
 ```
+
+Built by Raj Patil for NandaHack 2026.
