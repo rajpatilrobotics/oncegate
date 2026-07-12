@@ -219,7 +219,8 @@ def test_evaluator_path_executes_actual_offline_body_construction() -> None:
     assert snippet.count('RUN_ID="$(') == 1
     assert snippet.count("od -An -N16 -tx1 /dev/urandom") == 1
     assert snippet.count("EVAL_CLAIM_BODY=") == 1
-    for forbidden in ("curl", "http://", "https://", "wget", "/dev/tcp", " nc "):
+    forbidden_schemes = tuple(f"{scheme}://" for scheme in ("http", "https"))
+    for forbidden in ("curl", *forbidden_schemes, "wget", "/dev/tcp", " nc "):
         assert forbidden not in snippet
 
     probe = (
@@ -469,4 +470,4 @@ def test_published_skill_requests_and_responses_form_one_transcript() -> None:
     assert "127.0.0.1" not in document
     assert not re.search(r"\{\{[A-Z0-9_]+\}\}", document)
     assert "BEGIN PRIVATE KEY" not in document
-    assert not re.search(r"https://[^/\s]+:[^@\s]+@", document)
+    assert not re.search(r"https://[^\s/:@]+:[^\s/@]+@", document)
